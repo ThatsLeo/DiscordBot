@@ -50,7 +50,13 @@ libreria **discord.py 2.x**. Fa queste cose:
 
 ### Prima installazione
 ```bash
+
 python3 -m venv .venv
+
+#Questo comando attiva l'ambiente virtuale venv, va fatto in ogni nuovo terminale prima di avviare il bot
+#altrimenti l'interprete non trova le librerie.
+source .venv/bin/activate 
+
 .venv/bin/python -m pip install -r requirements.txt
 ```
 Poi crea il file `.env` (vedi [sezione 4](#4-configurazione-il-file-env)).
