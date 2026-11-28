@@ -49,24 +49,71 @@ libreria **discord.py 2.x**. Fa queste cose:
 - Le librerie in `requirements.txt` (`discord.py`, `python-dotenv`)
 
 ### Prima installazione
-```bash
+Apri un terminale nella cartella del progetto (`DiscordBot`) ed esegui i comandi del tuo sistema.
 
+**Linux / macOS**
+```bash
+# Crea l'ambiente virtuale (.venv) con le librerie del bot
 python3 -m venv .venv
 
-#Questo comando attiva l'ambiente virtuale venv, va fatto in ogni nuovo terminale prima di avviare il bot
-#altrimenti l'interprete non trova le librerie.
-source .venv/bin/activate 
+# Attiva l'ambiente virtuale: va fatto in ogni nuovo terminale prima di avviare il bot,
+# altrimenti l'interprete non trova le librerie
+source .venv/bin/activate
 
-.venv/bin/python -m pip install -r requirements.txt
+# Installa le librerie
+python -m pip install -r requirements.txt
 ```
+
+**Windows (PowerShell)**
+```powershell
+# Crea l'ambiente virtuale (.venv) con le librerie del bot
+py -m venv .venv
+
+# Attiva l'ambiente virtuale: va fatto in ogni nuovo terminale prima di avviare il bot,
+# altrimenti l'interprete non trova le librerie
+.venv\Scripts\Activate.ps1
+
+# Installa le librerie
+python -m pip install -r requirements.txt
+```
+Se PowerShell blocca l'attivazione con un errore sugli *script disabilitati*, consenti gli script per il
+tuo utente (una volta sola) e riprova:
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
+
+**Windows (Prompt dei comandi, cmd)**
+```bat
+py -m venv .venv
+.venv\Scripts\activate.bat
+python -m pip install -r requirements.txt
+```
+
+Su Windows, se il comando `py` non esiste, installa Python da https://www.python.org/downloads/ spuntando
+*Add python.exe to PATH*, oppure usa `python` al posto di `py`.
+
+Quando l'ambiente virtuale è attivo, all'inizio della riga del terminale compare `(.venv)`.
+
+**Se sposti il progetto su un altro computer o sistema** (es. da Linux a Windows) non copiare la cartella
+`.venv`: non funziona su un sistema diverso. Cancellala e rifai i passaggi qui sopra. Vanno invece copiati il
+file `.env` e la cartella `data/` (database e backup).
+
 Poi crea il file `.env` (vedi [sezione 4](#4-configurazione-il-file-env)).
 
 ### Avvio
+Con l'ambiente virtuale attivo (vedi sopra), lo stesso comando vale su tutti i sistemi:
 ```bash
-.venv/bin/python bot.py
+python bot.py
 ```
+Senza attivarlo si può usare direttamente il Python dell'ambiente virtuale:
+
+| Sistema | Comando |
+|---|---|
+| Linux / macOS | `.venv/bin/python bot.py` |
+| Windows | `.venv\Scripts\python.exe bot.py` |
+
 All'avvio il bot stampa i moduli caricati, i comandi sincronizzati con Discord e
-`Connesso come Aizen#0061`. Si ferma con `Ctrl+C`.
+`Connesso come Aizen#0061`. Si ferma con `Ctrl+C` (su tutti i sistemi).
 
 **Avvia una sola copia del bot alla volta.** Due copie accese insieme rispondono due volte agli eventi e
 usano lo stesso database, con risultati sbagliati (log doppi, warn duplicati).
@@ -198,11 +245,19 @@ modifica bisogna riavviare il bot.
 | Colore del benvenuto e delle regole | `cogs/welcome.py`, `cogs/rules.py` | `WELCOME_COLOR`, `RULES_COLOR` |
 | Testo del regolamento | `assets/regole.txt` | (modifica il file e ripubblica con `/regole`) |
 | Titolo del regolamento | `cogs/rules.py` | `RULES_TITLE` |
-| GIF nel messaggio di benvenuto del ticket (versione piccola) | `assets/ticket_small.gif` | (rigenerala con il comando scritto in `cogs/tickets.py` se cambi `ticket.gif`) |
+| GIF nel messaggio di benvenuto del ticket (versione piccola) | `assets/ticket_small.gif` | (rigenerala se cambi `ticket.gif`: vedi sotto) |
 | Pannello dei ticket (testi, regole, GIF, footer, pulsante) | `cogs/tickets.py` | `PANEL_*` (es. `PANEL_TITLE`, `PANEL_RULES`) e la GIF `assets/ticket.gif` — al riavvio il bot sostituisce da solo il pannello pubblicato con quello nuovo |
 | Colore di tutti i log | `utils/embeds.py` | `LOG_COLOR` |
 
 Nei testi del benvenuto si possono usare `{mention}`, `{name}`, `{server}` e `{count}` (numero di membri).
+
+**Rigenerare la GIF piccola del ticket** (serve [ImageMagick](https://imagemagick.org/script/download.php),
+su Windows va installato; `300x` è la larghezza in pixel):
+
+| Sistema | Comando |
+|---|---|
+| Linux / macOS | `magick assets/ticket.gif -coalesce -resize 300x -layers Optimize assets/ticket_small.gif` |
+| Windows | `magick assets\ticket.gif -coalesce -resize 300x -layers Optimize assets\ticket_small.gif` |
 
 ### Durate e orari
 | Cosa | File | Costante | Valore |
@@ -398,7 +453,16 @@ Il database è un file SQLite: `data/bot.db`. Tutto il codice che lo usa è in `
 
 - **Backup**: ogni notte alle 03:00 e prima di ogni modifica alla struttura del database. Si tengono gli
   ultimi 5 (`data/bot.db.backup-AAAAMMGG-HHMMSS`).
-- **Ripristino**: con il bot spento, copia il backup voluto sopra `data/bot.db`.
+- **Ripristino**: con il bot spento, copia il backup voluto sopra `data/bot.db` (sostituisci il nome con
+  quello del backup che vuoi):
+
+  | Sistema | Comando |
+  |---|---|
+  | Linux / macOS | `cp data/bot.db.backup-20261126-030000 data/bot.db` |
+  | Windows (PowerShell) | `Copy-Item data\bot.db.backup-20261126-030000 data\bot.db -Force` |
+  | Windows (cmd) | `copy /Y data\bot.db.backup-20261126-030000 data\bot.db` |
+
+  Oppure, da Esplora file / Finder: copia il file di backup nella cartella `data` e rinominalo `bot.db`.
 - Per guardare il database si può usare un programma come *DB Browser for SQLite*, sempre a bot spento.
 
 ---
