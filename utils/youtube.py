@@ -469,7 +469,7 @@ class BufferedAudio(discord.FFmpegOpusAudio):
         finally:
             try:
                 stdin.close()
-            except OSError:
+            except Exception:  # già chiuso da discord.py (skip/stop)
                 pass
 
     def cleanup(self) -> None:
