@@ -31,6 +31,7 @@ libreria **discord.py 2.x**. Fa queste cose:
 |---|---|
 | Benvenuto | Messaggio con GIF quando entra un nuovo membro |
 | Regolamento | `/regole` pubblica le regole |
+| Musica | `/play` suona brani da YouTube nei canali vocali; `/skip`, `/stop`, `/pause`, `/resume`, `/queue`, `/nowplaying` |
 | Moderazione | `/timeout`, `/untimeout`, `/ban`, `/kick`, `/clear`, `/assegna` |
 | Warn | Sistema disciplinare a livelli: Warn 1 → Warn 2 → Permaban, con scadenze a giorni |
 | Permaban | Al 3° warn il membro perde i ruoli e può chiedere lo sban dopo 30 giorni |
@@ -46,7 +47,19 @@ libreria **discord.py 2.x**. Fa queste cose:
 
 ### Requisiti
 - Python 3.12 o più recente (il progetto usa 3.14)
-- Le librerie in `requirements.txt` (`discord.py`, `python-dotenv`)
+- Le librerie in `requirements.txt` (`discord.py` con il supporto vocale, `python-dotenv`, `yt-dlp`)
+- Per la musica (`/play`), installati sul computer:
+  - **ffmpeg**, che converte l'audio per Discord;
+  - **Node.js** (o Deno), che yt-dlp usa per leggere YouTube.
+
+  | Sistema | Comandi |
+  |---|---|
+  | Fedora | `sudo dnf install ffmpeg nodejs` |
+  | Ubuntu / Debian | `sudo apt install ffmpeg nodejs` |
+  | macOS (Homebrew) | `brew install ffmpeg node` |
+  | Windows | `winget install Gyan.FFmpeg` e `winget install OpenJS.NodeJS.LTS`, poi chiudi e riapri il terminale |
+
+  Senza ffmpeg o Node il resto del bot funziona, ma `/play` no. Si controlla con `/test music`.
 
 ### Prima installazione
 Apri un terminale nella cartella del progetto (`DiscordBot`) ed esegui i comandi del tuo sistema.
@@ -118,6 +131,10 @@ All'avvio il bot stampa i moduli caricati, i comandi sincronizzati con Discord e
 **Avvia una sola copia del bot alla volta.** Due copie accese insieme rispondono due volte agli eventi e
 usano lo stesso database, con risultati sbagliati (log doppi, warn duplicati).
 
+Tutto ciò che il bot scrive nel terminale (errori compresi) viene salvato anche in **`data/logs/bot.log`**
+(5 MB per file, si tengono gli ultimi 3). Se il bot si blocca per più di 2 secondi, nel log compare il
+punto del codice in cui è fermo (`utils/logfile.py`).
+
 ### Impostazioni nel Discord Developer Portal
 Le trovi in https://discord.com/developers/applications, applicazione del bot:
 - **Bot → Privileged Gateway Intents**: vanno attivati tutti e tre (*Presence*, *Server Members*,
@@ -156,6 +173,7 @@ Il bot carica in automatico ogni file `.py` in `cogs/`. Per disattivare un modul
 | File | Cosa contiene |
 |---|---|
 | `general.py` | `/ping`, `/saluta` e i comandi di esempio con prefisso `!ciao`, `!somma` |
+| `music.py` | `/play` e i comandi di controllo: suggerimenti da YouTube, vocale, coda, permessi (`check_control`), uscita automatica |
 | `help.py` | `/help` |
 | `welcome.py` | Messaggio di benvenuto |
 | `rules.py` | `/regole` |
@@ -187,6 +205,7 @@ Il bot carica in automatico ogni file `.py` in `cogs/`. Per disattivare un modul
 | `audit.py` | Scopre *chi* ha fatto un'azione leggendo il registro di controllo |
 | `help_docs.py` | Formato della guida dei comandi (`doc()`) ed elenco delle funzioni automatiche |
 | `invite_tracker.py` | Scopre con quale invito è entrato un membro |
+| `youtube.py` | Ricerca su YouTube, riconoscimento dei link, audio per Discord (yt-dlp + ffmpeg) |
 | `voice_audit.py` | Scopre chi ha spostato o disconnesso un membro da un vocale |
 | `_voice_audit_selftest.py` | Simulazione usata da `/test voice-audit` |
 | `_permissions_selftest.py` | Tabella di chi deve poter usare ogni comando (`POLICY`) e verifica usata da `/test permissions` |
@@ -275,6 +294,19 @@ su Windows va installato; `300x` è la larghezza in pixel):
 **Attenzione:** le durate dei warn sono salvate nel database la prima volta che parte il bot. Se cambi
 `DEFAULT_WARN_LEVELS` dopo, devi aggiornare anche la tabella `warn_levels` del database.
 
+### Musica
+| Cosa | File | Costante | Valore |
+|---|---|---|---|
+| Risultati proposti mentre si scrive | `utils/youtube.py` | `SEARCH_RESULTS` | 5 |
+| Uscita dal vocale dopo la fine della coda | `cogs/music.py` | `IDLE_SECONDS` | 120 secondi |
+| Uscita se il bot resta da solo nel vocale | `cogs/music.py` | `ALONE_SECONDS` | 30 secondi |
+| Brani massimi in coda | `cogs/music.py` | `MAX_QUEUE` | 50 |
+| Audio scaricato prima di iniziare a suonare | `utils/youtube.py` | `START_BUFFER_SECONDS` | 5 secondi |
+| Qualità dell'audio mandato a Discord | `utils/youtube.py` | `BITRATE_KBPS` | 128 kbit/s |
+| Massimo audio non ancora suonato in memoria | `utils/youtube.py` | `MAX_AHEAD_MB` | 64 MB |
+| Quando iniziare a scaricare il brano successivo | `cogs/music.py` | `PREFETCH_SECONDS` | 30 secondi prima della fine |
+| Brani mostrati da `/queue` | `cogs/music.py` | `QUEUE_SHOWN` | 10 |
+
 ### Log
 | Cosa | File | Costante | Valore |
 |---|---|---|---|
@@ -312,7 +344,10 @@ solo a chi ha il permesso necessario.
 
 | Comando | Permesso richiesto |
 |---|---|
-| `/help`, `/ping`, `/saluta` | Tutti |
+| `/help`, `/ping`, `/saluta`, `/play`, `/queue`, `/nowplaying` | Tutti (per `/play` bisogna essere in un canale vocale) |
+| `/pause`, `/resume` | Chi è nel vocale del bot, o lo staff con *Sposta membri* |
+| `/skip` | Chi ha chiesto il brano attuale, chi è da solo con il bot, o lo staff con *Sposta membri* |
+| `/stop` | Chi è da solo con il bot, o lo staff con *Sposta membri* |
 | `/ticket close` | Chi ha aperto il ticket o lo staff |
 | `/ticket claim`, `/ticket add`, `/ticket remove` | Ruolo staff (`TICKET_STAFF_ROLE_ID`) o *Gestisci canali* |
 | `/clear` | Gestisci messaggi |
@@ -394,6 +429,52 @@ Il permaban **non** è un ban di Discord: il membro resta nel server ma non vede
 
 Differenza dal ban: chi è in permaban può ancora scrivere in privato agli altri membri. Per i casi gravi
 (raid, account compromessi) usa `/ban`.
+
+### Musica (`cogs/music.py`)
+1. Scrivi `/play` e nel campo `query` una ricerca (es. `bleach number one`) o un link YouTube (video,
+   `youtu.be`, shorts, YouTube Music).
+2. Mentre scrivi, il menu propone i risultati di YouTube (con un link, il video del link). Scegline uno.
+3. Il bot entra nel canale vocale in cui sei e lo suona, scrivendo *Now playing* nel canale del comando.
+   Se invii il testo senza scegliere, suona il primo risultato.
+4. Se sta già suonando, il brano va in coda. Se il bot è in un altro vocale, devi entrare lì.
+5. Esce da solo 2 minuti dopo la fine della coda, o 30 secondi dopo essere rimasto da solo.
+
+| Comando | Cosa fa |
+|---|---|
+| `/skip` | Salta il brano attuale e passa al prossimo della coda |
+| `/stop` | Ferma la musica, svuota la coda e fa uscire il bot |
+| `/pause` / `/resume` | Mette in pausa e riprende dal punto in cui si era fermato |
+| `/queue` | Brano attuale e prossimi 10, con durata e chi li ha chiesti (risposta visibile solo a te) |
+| `/nowplaying` | Brano attuale con la barra di avanzamento (risposta visibile solo a te) |
+
+Chi può usarli lo decide `check_control` in `cogs/music.py` (vedi la tabella dei permessi nella sezione 6):
+bisogna essere nel vocale del bot; `/skip` è per chi ha chiesto il brano, `/stop` per lo staff (*Sposta
+membri*); chi è da solo con il bot può usarli tutti. Per cambiare queste regole basta modificare quella
+funzione: `/test permissions` e `/test music` la provano direttamente.
+
+**Più `/play` insieme**: ogni server ha un *lock* (`asyncio.Lock`). Le operazioni sulla coda (entrare nel
+vocale, mettere in coda e decidere chi fa partire la musica, passare al brano successivo, uscire) avvengono
+una alla volta sotto il lock e durano un attimo; ricerca e download restano fuori. Chi arriva mentre il lock è
+preso aspetta il suo turno in ordine di arrivo, senza bloccare il resto del bot. Un solo `/play` fa partire la
+riproduzione: gli altri trovano la coda già attiva e si aggiungono. Codice: `enqueue()` e `play_next()` in
+`cogs/music.py`; `/test music` lo prova con 3 `/play` lanciati nello stesso istante.
+
+Come funziona l'audio (`utils/youtube.py`):
+1. yt-dlp trova il video e ne scarica l'audio in un **buffer in memoria** (`AudioBuffer`); un thread continua a
+   riempirlo mentre il brano suona.
+2. Il brano parte quando nel buffer ci sono almeno `START_BUFFER_SECONDS` di audio; ffmpeg legge dal buffer
+   e converte in Opus, il formato di Discord.
+3. Il riproduttore di discord.py manda a Discord un pacchetto ogni 20 ms, misurati con l'orologio hardware del
+   computer (`use_real_clock()`), così il ritmo resta giusto anche mentre il sistema corregge l'ora.
+4. Quando mancano `PREFETCH_SECONDS` alla fine, il bot inizia a scaricare il brano successivo della coda.
+
+A fine brano il log (`data/logs/bot.log`) scrive una riga `Musica · <titolo>: ...` con la regolarità
+dell'invio (pacchetti al secondo, ritardi, pacchetti persi). Se c'è scritto "audio regolare lato bot" e la
+musica scatta, il problema è nella rete; se segnala l'orologio del PC in correzione, sistema l'ora con
+`sudo chronyc makestep` (Linux).
+
+Se YouTube cambia qualcosa e `/play` smette di funzionare, di solito basta aggiornare yt-dlp:
+`python -m pip install -U "yt-dlp[default]"` (con l'ambiente virtuale attivo), poi riavviare il bot.
 
 ### Ticket (`cogs/tickets.py`)
 1. A ogni avvio il bot controlla che in `TICKET_PANEL_CHANNEL_ID` ci sia il pannello **🌸 Sportello TICKET** con il
@@ -483,6 +564,7 @@ Tutti i test si lanciano dal server con **`/test …`** (solo amministratori). I
 | Comando | Cosa prova |
 |---|---|
 | `/test status` | Configurazione completa: canali, ruoli, permessi, database, backup, comandi senza guida |
+| `/test music` | `/play`: suggerimenti (ricerca, link, link non valido), audio, poi in un vocale vuoto coda, `/pause`, `/resume`, `/skip`, `/stop` reali |
 | `/test permissions` | Chi può usare ogni comando (controlli veri) e regole di gerarchia, `/assegna`, staff ticket |
 | `/test all` | Tutti i test uno dopo l'altro |
 | `/test welcome`, `/test rules` | Anteprime di benvenuto e regolamento |
@@ -541,6 +623,10 @@ esistenti vengono aggiornati da soli al primo avvio.
 | Problema | Causa e soluzione |
 |---|---|
 | Il bot non si avvia: `PrivilegedIntentsRequired` | Attiva i tre *Privileged Gateway Intents* nel Developer Portal |
+| Il bot in vocale ha il cerchio verde ma non si sente | Versione sbagliata di `davey` (cifratura dei vocali): serve la 0.1.7, la 0.2.x non funziona con discord.py 2.7.1. `python -m pip install davey==0.1.7` e riavvia (`/test music` lo controlla) |
+| `/play` non suona o dà errore | Controlla che ffmpeg e Node.js siano installati e aggiorna yt-dlp (vedi *Musica*), poi `/test music` |
+| La musica scatta | Leggi la riga `Musica · ...` nel log a fine brano (vedi *Musica*) |
+| *"L'applicazione non ha risposto"* con il bot acceso | Guarda `data/logs/bot.log`: se il bot si è bloccato c'è una riga *ciclo principale bloccato* con il punto del codice |
 | Un comando nuovo non compare | Riavvia il bot (sincronizza i comandi), poi riavvia Discord (Ctrl+R) |
 | *"L'applicazione non ha risposto"* | Il bot è spento, oppure gira ancora il codice vecchio: riavvialo. Se resta, guarda l'errore nel terminale |
 | *"Il mio ruolo è troppo in basso"* | Sposta il ruolo `Aizen` più in alto nella lista dei ruoli |

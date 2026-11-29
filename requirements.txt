@@ -1,2 +1,6 @@
-discord.py==2.7.1
+discord.py[voice]==2.7.1
+# davey: cifratura end-to-end dei vocali (DAVE). La 0.2.x NON va bene con discord.py 2.7.1: richiede di attivare
+# a mano le nuove chiavi (prepare/execute_transition) e discord.py non lo fa, quindi il bot "parla" ma non si sente.
+davey==0.1.7
 python-dotenv==1.2.4
+yt-dlp[default]==2026.11.23

@@ -9,6 +9,7 @@
 """
 import asyncio
 import datetime
+import time
 from types import SimpleNamespace
 
 import discord
@@ -571,6 +572,128 @@ class Testing(commands.Cog):
         passed = sum(ok for _, ok, _ in commands_result) + sum(ok for _, ok in code_result)
         return f"{'✅' if passed == total else '❌'} Permessi: {passed}/{total} controlli corretti"
 
+    async def run_music(self, channel: discord.TextChannel, query: str = "bleach number one") -> str:
+        """Test di /play con le funzioni vere: suggerimenti (ricerca, link, link non valido), audio estratto e
+        convertito da ffmpeg, e una riproduzione reale di pochi secondi in un canale vocale VUOTO (se c'è)."""
+        from cogs.music import QueuedTrack, current_embed, now_playing_embed, queue_embed
+        from utils import youtube
+        music = self.bot.get_cog("Music")
+        results = []
+
+        from cogs.music import davey_compatible
+        davey_ok, davey_text = davey_compatible()
+        results.append((f"Cifratura vocale: {davey_text}" + ("" if davey_ok else " (serve 0.1.x: il bot non si sentirebbe)"),
+                        davey_ok))
+        choices = await music.suggestions(query)
+        results.append((f"Suggerimenti per `{query}`: {len(choices)}", bool(choices)))
+        link = choices[0].value if choices else "https://youtu.be/7JEjQG4-tpU"
+        short_link = f"https://youtu.be/{youtube.video_id(link)}"
+        link_choices = await music.suggestions(short_link)
+        results.append((f"Suggerimento per un link: {link_choices[0].name if link_choices else 'nessuno'}",
+                        len(link_choices) == 1 and link_choices[0].value == link))
+        bad = await music.suggestions("https://example.com/video")
+        results.append(("Link non YouTube segnalato come non valido", bool(bad) and bad[0].name.startswith("❌")))
+
+        track = await youtube.resolve(link)
+        source = None
+        try:
+            buffer = await youtube.prepare(track)
+            ready = await buffer.wait_ready()
+            results.append((f"Buffer pronto prima di suonare: {buffer.downloaded // 1000} KB "
+                            f"(minimo {buffer.start_bytes // 1000} KB) in {buffer.ready_after or 0:.1f} s",
+                            ready and buffer.downloaded >= min(buffer.start_bytes, buffer.downloaded if buffer.done else 1e12)))
+            source = buffer.source()
+            packet = await asyncio.to_thread(source.read)
+            results.append((f"Audio dal buffer convertito da ffmpeg ({track.title})", bool(packet)))
+        except Exception as error:
+            results.append((f"Audio: errore {error!r}"[:200], False))
+        finally:
+            if source:
+                source.cleanup()
+
+        guild = channel.guild
+        voice = next((c for c in guild.voice_channels if not c.members and c.permissions_for(guild.me).connect
+                      and c.permissions_for(guild.me).speak), None)
+        if guild.voice_client is not None:
+            results.append(("Riproduzione reale saltata: il bot è già in un vocale", True))
+        elif voice is None:
+            results.append(("Riproduzione reale saltata: nessun canale vocale vuoto", True))
+        else:
+            # Riproduzione vera con la coda e i controlli del modulo musica (stesse funzioni dei comandi)
+            player = music.player(guild)
+            player.text_channel = channel
+            try:
+                second = (await youtube.search("bleach on the precipice of defeat", 1) or [track])[0]
+                # Concorrenza: 3 /play nello stesso istante, con la funzione vera enqueue() (lock per server).
+                # Deve entrare nel vocale una sola volta e UN solo /play deve far partire la riproduzione.
+                listener = SimpleNamespace(id=guild.me.id, guild=guild, voice=SimpleNamespace(channel=voice))
+                outcomes = await asyncio.gather(*[
+                    music.enqueue(listener, QueuedTrack(t, guild.me), channel) for t in (track, second, track)])
+                starters = [o for o in outcomes if o[2]]
+                results.append(("3 /play contemporanei: nessun errore, 1 solo avvia, posizioni 1-2-3",
+                                all(o[0] is None for o in outcomes) and len(starters) == 1
+                                and sorted(o[1] for o in outcomes) == [1, 2, 3]))
+                await music.play_next(guild)
+                voice_client = guild.voice_client
+                loops_start, time_start = voice_client._player.loops, youtube.real_time()
+                await asyncio.sleep(4)
+                results.append((f"Riproduzione reale in {voice.mention}, 2 brani in coda",
+                                voice_client.is_playing() and len(player.queue) == 2))
+                # Senza scatti: i pacchetti inviati devono seguire il tempo reale (20 ms l'uno), senza raffiche
+                sent = (voice_client._player.loops - loops_start) * 0.02
+                elapsed = youtube.real_time() - time_start  # tempo vero, anche se il PC corregge l'ora
+                drift = await asyncio.to_thread(youtube.clock_drift, 1.0)
+                results.append((f"Pacchetti al ritmo reale (orologio del PC {drift:+.1f}%, riproduttore "
+                                f"{'orologio reale' if discord.player.time is youtube._PlayerClock else 'orologio NORMALE'})",
+                                discord.player.time is youtube._PlayerClock or abs(drift) < 0.5))
+                results.append((f"Audio regolare: {sent:.1f} s inviati in {elapsed:.1f} s (nessuna raffica di recupero)",
+                                abs(sent - elapsed) < 0.5))
+                source = voice_client.source
+                results.append((f"Misura scatti lato bot: {source.lag_report()}",
+                                source.packets > 0 and not source.late and not source.slow))
+                extra = await music.enqueue(listener, QueuedTrack(second, guild.me), channel)
+                results.append(("/play durante la riproduzione va in coda senza ripartire",
+                                extra[0] is None and not extra[2] and extra[1] == 3))
+                await send_test(channel, "/queue (anteprima)", embed=queue_embed(player))
+                results.append(("/pause mette in pausa", music.pause(guild) and voice_client.is_paused()))
+                position = player.position()
+                await asyncio.sleep(2)
+                results.append(("In pausa l'avanzamento è fermo", player.position() == position))
+                await send_test(channel, "/nowplaying (anteprima)",
+                                embed=current_embed(player, voice, voice_client.is_paused()))
+                results.append(("/resume riprende", music.resume(guild) and voice_client.is_playing()))
+                # Brano successivo preparato in anticipo (come negli ultimi 30 s): poi /skip deve partire subito
+                upcoming = music.prefetch_now(guild)
+                prepared = await upcoming.prepared
+                await prepared.wait_ready()
+                results.append((f"Brano successivo preparato in anticipo: {prepared.downloaded // 1000} KB pronti",
+                                prepared.downloaded > 0))
+                skipped = music.skip(guild)
+                switch_start = time.perf_counter()
+                for _ in range(100):
+                    await asyncio.sleep(0.1)
+                    if voice_client.is_playing() and player.current and player.current.track is second:
+                        break
+                switch = time.perf_counter() - switch_start
+                results.append((f"/skip passa al brano successivo in {switch:.1f} s (era già pronto)",
+                                skipped is not None and player.current is not None and player.current.track is second
+                                and voice_client.is_playing() and switch < 3))
+                voice_client.stop()
+                await asyncio.sleep(1)  # lascia chiudere yt-dlp/ffmpeg e cancellare il file temporaneo
+                await music.stop(guild)
+                results.append(("/stop svuota la coda ed esce dal vocale", guild.voice_client is None))
+            except Exception as error:
+                results.append((f"Riproduzione reale: errore {error!r}"[:200], False))
+            finally:
+                if guild.voice_client:
+                    await music.leave(guild)
+        lines = [f"{'✅' if ok else '❌'} {name}" for name, ok in results]
+        await send_test(channel, "/play (suggerimenti, audio, vocale)", embed=make_embed("Music test", lines))
+        await send_test(channel, "Messaggio di /play (anteprima)",
+                        embed=now_playing_embed(QueuedTrack(track, guild.me), voice or channel))
+        passed = sum(ok for _, ok in results)
+        return f"{'✅' if passed == len(results) else '❌'} Musica: {passed}/{len(results)} controlli corretti"
+
     async def run_rules(self, channel: discord.TextChannel) -> None:
         await send_test(channel, "/regole (anteprima)")
         await channel.send(embeds=build_rules_embeds(), allowed_mentions=NO_PINGS)
@@ -601,7 +724,7 @@ class Testing(commands.Cog):
         await self.run_warns(channel, member, member)
         await self.run_warn_expiry(channel)
         await self.run_rules(channel)
-        return [await self.run_permissions(channel), clear_result, await self.run_voice_audit(channel), await self.run_backup(channel), await self.run_media(channel), await self.run_webhook(channel), await self.run_warn_manual(channel, member), await self.run_permaban(channel, member), await self.run_thread(channel), await self.run_invite(channel), await self.run_tickets(channel, member)]
+        return [await self.run_permissions(channel), clear_result, await self.run_music(channel), await self.run_voice_audit(channel), await self.run_backup(channel), await self.run_media(channel), await self.run_webhook(channel), await self.run_warn_manual(channel, member), await self.run_permaban(channel, member), await self.run_thread(channel), await self.run_invite(channel), await self.run_tickets(channel, member)]
 
     # =====================================================================
     # Comandi slash /test ...
@@ -813,6 +936,18 @@ class Testing(commands.Cog):
     )
     async def test_permissions(self, interaction: discord.Interaction):
         await self._run(interaction, lambda channel: self.run_permissions(channel))
+
+    @test.command(
+        name="music", description="Prova /play e i controlli (coda, pausa, skip, stop) in un vocale vuoto",
+        extras=doc("Test", "Prova le funzioni vere di /play: i suggerimenti per una ricerca, per un link e per un link "
+                           "non valido; l'estrazione dell'audio da YouTube con ffmpeg; poi entra in un canale vocale "
+                           "VUOTO con 2 brani in coda e prova davvero /pause, /resume, /skip e /stop.",
+                   notes=["Se non ci sono vocali vuoti, o il bot è già in un vocale, la riproduzione reale viene "
+                          "saltata.", "Mostra anche l'anteprima del messaggio *Now playing*."],
+                   examples=["/test music"]),
+    )
+    async def test_music(self, interaction: discord.Interaction):
+        await self._run(interaction, lambda channel: self.run_music(channel))
 
     @test.command(name="rules", description="Anteprima del regolamento (/regole)",
         extras=doc("Test", "Mostra il regolamento come lo pubblicherebbe /regole.", examples=["/test rules"]),

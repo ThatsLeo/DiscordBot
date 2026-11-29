@@ -5,6 +5,7 @@ import discord
 from discord.ext import commands
 
 from config import BOT_TOKEN
+from utils import logfile
 
 if not BOT_TOKEN:
     raise SystemExit("BOT_TOKEN mancante: impostalo nel file .env")
@@ -25,6 +26,7 @@ class Bot(commands.Bot):
                         )
 
     async def setup_hook(self):
+        logfile.LoopWatchdog(self.loop).start()  # segnala nel log se il bot si blocca (causa di "non ha risposto")
         # Carica automaticamente ogni file .py in cogs/ (esclusi quelli che iniziano con "_")
         for file in sorted(COGS_DIR.glob("*.py")):
             if not file.name.startswith("_"):
@@ -41,4 +43,5 @@ class Bot(commands.Bot):
 bot = Bot()
 
 if __name__ == "__main__":
+    print(f"Log anche nel file: {logfile.setup()}")
     bot.run(BOT_TOKEN, log_level=logging.INFO)

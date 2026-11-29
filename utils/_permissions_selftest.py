@@ -14,7 +14,8 @@ CODE = "code"   # controllo fatto nel codice del comando (es. staff dei ticket):
 
 # Comando → permesso Discord richiesto per usarlo
 POLICY: dict[str, str | None] = {
-    "help": PUBLIC, "ping": PUBLIC, "saluta": PUBLIC,
+    "help": PUBLIC, "ping": PUBLIC, "saluta": PUBLIC, "play": PUBLIC,
+    "skip": CODE, "stop": CODE, "pause": CODE, "resume": CODE, "queue": PUBLIC, "nowplaying": PUBLIC,
     "clear": "manage_messages",
     "timeout": "moderate_members", "untimeout": "moderate_members",
     "warn": "moderate_members", "unwarn": "moderate_members", "warnings": "moderate_members",
@@ -140,4 +141,36 @@ def check_code_rules() -> list[tuple[str, bool]]:
         ("Warn a mano: con Metti in timeout i membri è permesso", can_manage_warns(fake_member(10, 10, moderate_members=True))),
         ("Warn a mano: con solo Gestisci ruoli è bloccato", not can_manage_warns(fake_member(11, 10, manage_roles=True))),
     ]
+    results += check_music_rules()
     return results
+
+
+def check_music_rules() -> list[tuple[str, bool]]:
+    """Chi può usare /skip, /stop, /pause (check_control di cogs/music.py) con membri e vocali finti."""
+    from cogs.music import QueuedTrack, check_control
+    bot_member = SimpleNamespace(id=500, bot=True)
+
+    def member(member_id, channel, **perms):
+        m = SimpleNamespace(id=member_id, bot=False, guild_permissions=discord.Permissions(**perms))
+        m.voice = SimpleNamespace(channel=channel) if channel else None
+        return m
+
+    voice = SimpleNamespace(members=[], mention="#vocale")
+    requester, other = member(1, voice), member(2, voice)
+    outside, staff_outside = member(3, None), member(4, None, move_members=True)
+    voice.members = [bot_member, requester, other]
+    current = QueuedTrack(SimpleNamespace(), requester)
+    alone = member(5, voice)
+    voice_alone = SimpleNamespace(members=[bot_member, alone], mention="#vocale2")
+    alone.voice = SimpleNamespace(channel=voice_alone)
+    return [
+        ("Musica: /pause nel vocale del bot è permesso", check_control(other, voice, current, "pause") is None),
+        ("Musica: /pause fuori dal vocale è bloccato", check_control(outside, voice, current, "pause") is not None),
+        ("Musica: /skip di chi ha chiesto il brano è permesso", check_control(requester, voice, current, "skip") is None),
+        ("Musica: /skip di un altro ascoltatore è bloccato", check_control(other, voice, current, "skip") is not None),
+        ("Musica: /skip dello staff (Sposta membri) è permesso", check_control(staff_outside, voice, current, "skip") is None),
+        ("Musica: /stop di un ascoltatore è bloccato", check_control(requester, voice, current, "stop") is not None),
+        ("Musica: /stop dello staff è permesso", check_control(staff_outside, voice, current, "stop") is None),
+        ("Musica: /stop di chi è da solo con il bot è permesso",
+         check_control(alone, voice_alone, QueuedTrack(SimpleNamespace(), requester), "stop") is None),
+    ]

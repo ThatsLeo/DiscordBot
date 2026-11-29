@@ -14,7 +14,7 @@ comunque in /help, ma all'avvio il bot lo segnala come "senza guida".
 """
 
 # Ordine delle categorie in /help
-CATEGORIES = ["Generale", "Moderazione", "Warn", "Ticket", "Server", "Test"]
+CATEGORIES = ["Generale", "Musica", "Moderazione", "Warn", "Ticket", "Server", "Test"]
 
 # Funzioni che il bot svolge da solo, senza comandi (mostrate in /help)
 AUTOMATIC_FEATURES = [
@@ -44,6 +44,8 @@ AUTOMATIC_FEATURES = [
     ("Permaban", "Al 3° warn (o con il ruolo Permaban dato a mano) il membro perde i ruoli e non vede più "
                  "i canali; se entra in un vocale (con permessi personali) viene disconnesso subito; se esce e rientra il ruolo torna; dopo 30 giorni il bot gli apre un canale privato "
                  "con lo staff per chiedere lo sban (controllo ogni giorno alle 00:02 e all'avvio)."),
+    ("Musica", "Il bot esce da solo dal vocale 2 minuti dopo la fine della coda di `/play`, o 30 secondi dopo "
+               "essere rimasto da solo nel canale."),
     ("Backup", "Ogni giorno alle 03:00 (ora italiana) copia il database in `data/` e tiene solo gli ultimi 5 "
                "backup."),
     ("Ticket", "A ogni avvio il bot ripubblica il pannello in `TICKET_PANEL_CHANNEL_ID` se manca. I pulsanti dei ticket funzionano anche dopo un riavvio; se un canale ticket viene eliminato "
