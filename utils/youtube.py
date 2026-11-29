@@ -29,9 +29,12 @@ import discord
 import yt_dlp
 
 SEARCH_RESULTS = 5          # risultati proposti mentre si scrive (Discord ne mostra al massimo 25)
+SEARCH_TIMEOUT = 2.0        # tempo massimo della ricerca veloce prima di usare yt-dlp
+EXTRACT_KEEP_SECONDS = 1800 # per quanto si tengono i dati di un video estratto in anticipo (lo stream dura ore)
+MAX_EARLY_EXTRACTIONS = 2   # estrazioni anticipate contemporanee (mentre si sceglie nel menu di /play)
 CACHE_SECONDS = 600         # per quanto si ricordano i risultati di una ricerca
 FFMPEG_OPTIONS = "-vn"      # solo audio
-START_BUFFER_SECONDS = 5    # secondi di audio scaricati prima di iniziare a suonare
+START_BUFFER_SECONDS = 2    # secondi di audio scaricati prima di iniziare a suonare
 MIN_START_BYTES = 64_000    # minimo di dati prima di iniziare (anche se il bitrate è basso)
 MAX_AHEAD_MB = 64           # massimo di audio non ancora suonato tenuto in memoria
 CHUNK_SIZE = 64 * 1024      # dimensione di un blocco letto da yt-dlp
@@ -121,12 +124,72 @@ def _search_blocking(query: str, limit: int) -> list[Track]:
     return tracks
 
 
+# Ricerca veloce: la stessa richiesta che fa il sito di YouTube (~0,4 s, contro ~0,7 s di yt-dlp).
+# Se YouTube cambia formato e non trova nulla, si usa yt-dlp.
+SEARCH_URL = "https://www.youtube.com/youtubei/v1/search?prettyPrint=false"
+SEARCH_CONTEXT = {"client": {"clientName": "WEB", "clientVersion": "2.20251120.01.00", "hl": "it", "gl": "IT"}}
+SEARCH_ONLY_VIDEOS = "EgIQAQ%3D%3D"  # filtro "solo video"
+_session: aiohttp.ClientSession | None = None
+
+
+def _video_renderers(data):
+    if isinstance(data, dict):
+        if "videoRenderer" in data:
+            yield data["videoRenderer"]
+        for value in data.values():
+            yield from _video_renderers(value)
+    elif isinstance(data, list):
+        for value in data:
+            yield from _video_renderers(value)
+
+
+def _seconds(text: str | None) -> int | None:
+    """"3:36" o "1:02:03" → secondi."""
+    try:
+        total = 0
+        for part in (text or "").split(":"):
+            total = total * 60 + int(part)
+        return total or None
+    except ValueError:
+        return None
+
+
+def parse_search(data: dict, limit: int) -> list[Track]:
+    """Risultati della ricerca veloce di YouTube → Track."""
+    tracks = []
+    for video in _video_renderers(data):
+        vid = video.get("videoId")
+        if not vid or not VIDEO_ID.match(vid):
+            continue
+        title = "".join(run.get("text", "") for run in video.get("title", {}).get("runs", [])) or "Senza titolo"
+        owner = (video.get("ownerText") or video.get("longBylineText") or {}).get("runs") or [{}]
+        tracks.append(Track(vid, title, owner[0].get("text"), _seconds((video.get("lengthText") or {}).get("simpleText"))))
+        if len(tracks) >= limit:
+            break
+    return tracks
+
+
+async def _search_fast(query: str, limit: int) -> list[Track]:
+    global _session
+    if _session is None or _session.closed:
+        _session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=SEARCH_TIMEOUT))
+    payload = {"context": SEARCH_CONTEXT, "query": query, "params": SEARCH_ONLY_VIDEOS}
+    async with _session.post(SEARCH_URL, json=payload) as response:
+        response.raise_for_status()
+        return parse_search(await response.json(), limit)
+
+
 async def search(query: str, limit: int = SEARCH_RESULTS) -> list[Track]:
     key = f"{limit}:{query.strip().lower()}"
     cached = _cache.get(key)
     if cached and time.monotonic() - cached[0] < CACHE_SECONDS:
         return cached[1]
-    tracks = await asyncio.to_thread(_search_blocking, query.strip(), limit)
+    try:
+        tracks = await _search_fast(query.strip(), limit)
+    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+        tracks = []
+    if not tracks:
+        tracks = await asyncio.to_thread(_search_blocking, query.strip(), limit)
     _cache[key] = (time.monotonic(), tracks)
     if len(_cache) > 200:  # tiene la memoria piccola
         for old in sorted(_cache, key=lambda k: _cache[k][0])[:100]:
@@ -212,7 +275,7 @@ class AudioBuffer:
                     self.cond.notify_all()
                 if self.downloaded >= self.start_bytes:
                     self._mark_ready()
-        except (OSError, ValueError):
+        except Exception:  # download interrotto (stop/skip) o programma in chiusura
             pass
         finally:
             with self.cond:
@@ -401,8 +464,8 @@ class BufferedAudio(discord.FFmpegOpusAudio):
         try:
             while (block := self.buffer.next_block()) is not None:
                 stdin.write(block)
-        except (OSError, ValueError):
-            pass  # ffmpeg chiuso (stop/skip)
+        except Exception:  # ffmpeg chiuso (stop/skip) o programma in chiusura
+            pass
         finally:
             try:
                 stdin.close()
@@ -456,10 +519,61 @@ def watch_sending(voice_client: discord.VoiceClient, source: BufferedAudio) -> N
     connection.music_watched = True
 
 
+# --- Estrazione anticipata ---
+# Dopo l'estrazione YouTube fa aspettare ~6 secondi prima di poter scaricare l'audio (yt-dlp: "Sleeping 6.00
+# seconds as required by the site"). L'attesa parte dall'estrazione: farla mentre l'utente sceglie nel menu di
+# /play (extract_early) fa partire la musica quasi subito.
+_extractions: dict[str, tuple[float, asyncio.Task]] = {}
+_waiting_early: set[str] = set()  # estrazioni anticipate ancora in attesa del loro turno
+_early_slots = asyncio.Semaphore(MAX_EARLY_EXTRACTIONS)
+
+
+def _drop_old_extractions() -> None:
+    now = time.monotonic()
+    for vid, (started, task) in list(_extractions.items()):
+        if now - started > EXTRACT_KEEP_SECONDS or (task.done() and (task.cancelled() or task.exception())):
+            _extractions.pop(vid, None)
+
+
+def extraction(vid: str, early: bool = False) -> asyncio.Task:
+    """Estrazione del video `vid` (già avviata o nuova). `early`: anticipata, al massimo MAX_EARLY_EXTRACTIONS
+    alla volta."""
+    _drop_old_extractions()
+    if vid in _extractions:
+        return _extractions[vid][1]
+
+    async def run() -> dict:
+        if not early:
+            return await asyncio.to_thread(_extract_blocking, f"https://www.youtube.com/watch?v={vid}")
+        try:
+            await _early_slots.acquire()
+        finally:
+            _waiting_early.discard(vid)
+        try:
+            return await asyncio.to_thread(_extract_blocking, f"https://www.youtube.com/watch?v={vid}")
+        finally:
+            _early_slots.release()
+
+    if early:
+        _waiting_early.add(vid)  # subito: una proposta più nuova può scartarla prima che inizi
+    task = asyncio.create_task(run())
+    task.add_done_callback(lambda t: t.cancelled() or t.exception())  # niente "exception was never retrieved"
+    _extractions[vid] = (time.monotonic(), task)
+    return task
+
+
+def extract_early(vid: str, replaces: str | None = None) -> None:
+    """Inizia a estrarre il video in anticipo (proposto nel menu di /play): se poi viene scelto parte prima.
+    `replaces`: proposta precedente della stessa persona; se è ancora in attesa del suo turno viene scartata."""
+    if replaces and replaces != vid and replaces in _waiting_early and replaces in _extractions:
+        _extractions.pop(replaces)[1].cancel()
+    extraction(vid, early=True)
+
+
 async def prepare(track: Track) -> AudioBuffer:
-    """Estrae il video e inizia a scaricarne l'audio nel buffer. Aggiorna titolo, canale e durata del brano.
-    Lo stream di YouTube scade dopo qualche ora: va preparato poco prima di suonare (o come brano successivo)."""
-    info = await asyncio.to_thread(_extract_blocking, track.url)
+    """Estrae il video (o usa l'estrazione anticipata) e inizia a scaricarne l'audio nel buffer. Aggiorna titolo,
+    canale e durata del brano. Lo stream scade dopo qualche ora: va preparato poco prima di suonare."""
+    info = await extraction(track.id)
     track.title = info.get("title") or track.title
     track.channel = info.get("channel") or info.get("uploader") or track.channel
     track.duration = info.get("duration") or track.duration

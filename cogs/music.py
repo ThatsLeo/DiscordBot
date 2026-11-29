@@ -7,6 +7,7 @@ Scegliendo una proposta il bot entra nel vocale di chi ha usato il comando e la 
 senza scegliere, suona il primo risultato della ricerca. Se sta già suonando, il brano va in coda.
 
 Il bot esce da solo quando la coda finisce (dopo IDLE_SECONDS) o quando resta da solo nel canale.
+Mentre è in vocale per la musica, nel server ha nome e immagine di un capitano a caso (utils/music_profile.py).
 
 Concorrenza: ogni server ha un asyncio.Lock (self.lock). Le sezioni che leggono e cambiano coda/vocale sono
 atomiche sotto il lock e brevi (nessuna ricerca o download dentro):
@@ -31,7 +32,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from utils import youtube
+from utils import music_profile, youtube
 from utils.embeds import make_embed
 from utils.help_docs import doc
 from utils.moderation import user_line
@@ -39,6 +40,7 @@ from utils.moderation import user_line
 IDLE_SECONDS = 120        # coda finita: dopo quanto il bot esce dal vocale
 ALONE_SECONDS = 30        # rimasto da solo nel vocale: dopo quanto esce
 AUTOCOMPLETE_TIMEOUT = 2.5  # Discord aspetta i suggerimenti al massimo 3 secondi
+EARLY_EXTRACT_PAUSE = 0.3   # dopo quanto che si è smesso di scrivere si prepara in anticipo il primo risultato
 MAX_QUEUE = 50
 PREFETCH_SECONDS = 30     # quando mancano questi secondi alla fine, inizia a scaricare il brano successivo
 PREFETCH_CHECK = 2        # ogni quanti secondi controllarlo
@@ -206,6 +208,8 @@ class Music(commands.Cog):
         self.bot = bot
         self.players: dict[int, GuildPlayer] = {}
         self.locks: dict[int, asyncio.Lock] = {}  # uno per server, resta anche quando la coda viene azzerata
+        self.early: dict[int, asyncio.Task] = {}  # per utente: preparazione anticipata del primo risultato di /play
+        self.early_vid: dict[int, str] = {}       # per utente: ultimo video preparato in anticipo
 
     def player(self, guild: discord.Guild) -> GuildPlayer:
         return self.players.setdefault(guild.id, GuildPlayer())
@@ -237,7 +241,9 @@ class Music(commands.Cog):
         channel = member.voice.channel
         voice_client = member.guild.voice_client
         if voice_client is None:
-            return await channel.connect(self_deaf=True)
+            voice_client = await channel.connect(self_deaf=True)
+            asyncio.create_task(music_profile.apply(member.guild))  # nome e immagine di un capitano, senza far aspettare /play
+            return voice_client
         if voice_client.channel != channel:
             await voice_client.move_to(channel)
         return voice_client
@@ -481,7 +487,24 @@ class Music(commands.Cog):
 
     @play.autocomplete("query")
     async def play_autocomplete(self, interaction: discord.Interaction, current: str):
-        return await self.suggestions(current)
+        choices = await self.suggestions(current)
+        if choices and (vid := youtube.video_id(choices[0].value)):
+            self.prepare_early(interaction.user.id, vid)
+        return choices
+
+    def prepare_early(self, user_id: int, vid: str) -> None:
+        """Quando l'utente smette di scrivere, estrae già il primo risultato proposto (o il video del link):
+        se lo sceglie, la musica parte in ~1 secondo invece di ~7 (YouTube fa aspettare dopo l'estrazione)."""
+        previous = self.early.get(user_id)
+        if previous and not previous.done():
+            previous.cancel()  # sta ancora scrivendo: conta solo l'ultima proposta
+
+        async def later():
+            await asyncio.sleep(EARLY_EXTRACT_PAUSE)
+            youtube.extract_early(vid, replaces=self.early_vid.get(user_id))
+            self.early_vid[user_id] = vid
+
+        self.early[user_id] = asyncio.create_task(later())
 
     # --- Comandi di controllo ---
 
@@ -577,12 +600,20 @@ class Music(commands.Cog):
     # --- Uscita automatica ---
 
     @commands.Cog.listener()
+    async def on_ready(self):
+        # Dopo un riavvio a metà canzone il bot può essere rimasto con nome e immagine di un capitano: li rimette
+        for guild in self.bot.guilds:
+            if guild.voice_client is None:
+                await music_profile.restore(guild)
+
+    @commands.Cog.listener()
     async def on_voice_state_update(self, member: discord.Member, before: discord.VoiceState,
                                     after: discord.VoiceState):
         guild = member.guild
         voice_client = guild.voice_client
         if member.id == self.bot.user.id and after.channel is None:
             self.players.pop(guild.id, None)  # disconnesso (anche da un moderatore): coda azzerata
+            await music_profile.restore(guild)
             return
         if voice_client is None or voice_client.channel is None:
             return
@@ -607,4 +638,6 @@ async def setup(bot: commands.Bot):
         print(f"ATTENZIONE: {text} non è compatibile con discord.py 2.7.1: il bot non si sentirà nei vocali. "
               "Installa la versione giusta con: python -m pip install davey==0.1.7")
     youtube.use_real_clock()  # pacchetti al ritmo reale anche se il PC sta correggendo l'ora (vedi youtube.py)
+    if missing := music_profile.missing_images():
+        print(f"Musica: immagini mancanti in assets/music/ per {', '.join(missing)}: per loro cambia solo il nome")
     await bot.add_cog(Music(bot))

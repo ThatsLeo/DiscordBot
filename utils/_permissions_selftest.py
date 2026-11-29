@@ -22,7 +22,7 @@ POLICY: dict[str, str | None] = {
     "kick": "kick_members",
     "ban": "ban_members", "unpermaban": "ban_members",
     "assegna": "manage_roles",
-    "regole": "administrator", "ticket-panel": "administrator",
+    "regole": "administrator", "ticket-panel": "administrator", "bot-avatar": "administrator",
     "ticket close": CODE, "ticket claim": CODE, "ticket add": CODE, "ticket remove": CODE,
 }
 TEST_GROUP_PERMISSION = "administrator"  # tutti i /test ...

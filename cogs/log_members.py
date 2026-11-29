@@ -12,6 +12,7 @@ from config import LOG_MEMBERS_CHANNEL_ID
 from utils import audit
 from utils.embeds import make_embed, send_log
 from utils.invite_tracker import InviteInfo, tracker
+from utils.music_profile import is_music_profile_change
 
 NOT_IDENTIFIED = "Not identified"
 
@@ -155,12 +156,13 @@ class LogMembers(commands.Cog):
 
     @commands.Cog.listener()
     async def on_member_update(self, before: discord.Member, after: discord.Member):
-        if before.nick != after.nick:
+        music = is_music_profile_change(after, before.nick, after.nick)  # nome/immagine automatici della musica
+        if before.nick != after.nick and not music:
             entry = await audit.find_recent(after.guild.id, after.id, discord.AuditLogAction.member_update,
                                             attribute="nick")
             await self.send(after.guild, nickname_embed(after, before.nick, after.nick, entry.user if entry else None))
 
-        if before.guild_avatar != after.guild_avatar:
+        if before.guild_avatar != after.guild_avatar and not music:
             await self.send(after.guild, user_updated_embed(after, ["**Server avatar:** Updated"]))
 
         if before.timed_out_until != after.timed_out_until:

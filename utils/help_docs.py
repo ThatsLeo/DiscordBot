@@ -45,7 +45,9 @@ AUTOMATIC_FEATURES = [
                  "i canali; se entra in un vocale (con permessi personali) viene disconnesso subito; se esce e rientra il ruolo torna; dopo 30 giorni il bot gli apre un canale privato "
                  "con lo staff per chiedere lo sban (controllo ogni giorno alle 00:02 e all'avvio)."),
     ("Musica", "Il bot esce da solo dal vocale 2 minuti dopo la fine della coda di `/play`, o 30 secondi dopo "
-               "essere rimasto da solo nel canale."),
+               "essere rimasto da solo nel canale. Mentre è in vocale, nel server prende a caso il nome di un "
+               "capitano (Kenpachi Zaraki, Tōshirō Hitsugaya, Shunsui Kyōraku, Byakuya Kuchiki) e quando esce "
+               "torna al nome normale."),
     ("Backup", "Ogni giorno alle 03:00 (ora italiana) copia il database in `data/` e tiene solo gli ultimi 5 "
                "backup."),
     ("Ticket", "A ogni avvio il bot ripubblica il pannello in `TICKET_PANEL_CHANNEL_ID` se manca. I pulsanti dei ticket funzionano anche dopo un riavvio; se un canale ticket viene eliminato "

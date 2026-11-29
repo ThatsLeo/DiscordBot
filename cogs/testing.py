@@ -549,6 +549,46 @@ class Testing(commands.Cog):
         await send_test(channel, "Backup del database", embed=make_embed("Database backups", lines))
         return f"{'✅' if kept == db.MAX_BACKUPS else '❌'} Rotazione backup: tenuti {kept} su {db.MAX_BACKUPS + 2}"
 
+    async def run_bot_profile(self, channel: discord.TextChannel) -> str:
+        """Nome della musica e immagine del bot nel server. Il nome viene cambiato davvero e poi rimesso;
+        l'immagine no (Discord limita i cambi): si provano i controlli sul file e si mostra quella attuale."""
+        from utils import music_profile as mp
+        from cogs.bot_profile import MAX_AVATAR_MB, avatar_embed, check_avatar
+        guild = channel.guild
+        me = guild.me
+        results = []
+        picks = [mp.pick_nickname("Byakuya Kuchiki") for _ in range(200)]
+        results.append(("Capitano a caso: sempre uno della lista e mai uguale al precedente",
+                        all(p in mp.MUSIC_NICKNAMES and p != "Byakuya Kuchiki" for p in picks)
+                        and len(set(picks)) == len(mp.MUSIC_NICKNAMES) - 1))
+        missing = mp.missing_images()
+        results.append((f"Immagini dei capitani in `assets/music/`: {len(mp.MUSIC_NICKNAMES) - len(missing)}/"
+                        f"{len(mp.MUSIC_NICKNAMES)}" + (f" (mancano: {', '.join(missing)})" if missing else ""),
+                        not missing))
+        results.append(("Il log membri ignora nome e immagine automatici della musica (solo del bot)",
+                        mp.is_music_profile_change(me, None, mp.MUSIC_NICKNAMES[0])
+                        and not mp.is_music_profile_change(me, None, "Altro nome")))
+        results.append(("Immagine PNG accettata", check_avatar("image/png", 1000) is None))
+        results.append(("File non immagine rifiutato", check_avatar("text/plain", 1000) is not None))
+        results.append((f"Immagine oltre {MAX_AVATAR_MB} MB rifiutata",
+                        check_avatar("image/png", (MAX_AVATAR_MB + 1) * 1024 * 1024) is not None))
+        can_nick = me.guild_permissions.change_nickname
+        results.append(("Il bot ha il permesso 'Cambia nickname'", can_nick))
+        if can_nick and guild.voice_client is None and not mp.has_saved(guild.id):
+            before = me.nick
+            name = await mp.apply(guild, with_image=False)  # immagine esclusa: Discord ne limita i cambi
+            changed = guild.me.nick == name and name in mp.MUSIC_NICKNAMES and mp.has_saved(guild.id)
+            await mp.restore(guild)
+            results.append((f"Nome cambiato in **{name}** e poi rimesso",
+                            changed and guild.me.nick == before and not mp.has_saved(guild.id)))
+        elif guild.voice_client is not None:
+            results.append(("Cambio nome reale saltato: il bot è in un vocale", True))
+        await send_test(channel, "/bot-avatar (immagine attuale)", embed=avatar_embed(guild.me, ""))
+        lines = [f"{'✅' if ok else '❌'} {text}" for text, ok in results]
+        await send_test(channel, "Profilo del bot", embed=make_embed("Bot profile", lines))
+        passed = sum(ok for _, ok in results)
+        return f"{'✅' if passed == len(results) else '❌'} Profilo del bot: {passed}/{len(results)}"
+
     async def run_voice_audit(self, channel: discord.TextChannel) -> str:
         """Prova la logica che scopre chi ha spostato/disconnesso qualcuno dai vocali, con un registro finto."""
         from utils import _voice_audit_selftest
@@ -724,7 +764,7 @@ class Testing(commands.Cog):
         await self.run_warns(channel, member, member)
         await self.run_warn_expiry(channel)
         await self.run_rules(channel)
-        return [await self.run_permissions(channel), clear_result, await self.run_music(channel), await self.run_voice_audit(channel), await self.run_backup(channel), await self.run_media(channel), await self.run_webhook(channel), await self.run_warn_manual(channel, member), await self.run_permaban(channel, member), await self.run_thread(channel), await self.run_invite(channel), await self.run_tickets(channel, member)]
+        return [await self.run_permissions(channel), clear_result, await self.run_music(channel), await self.run_bot_profile(channel), await self.run_voice_audit(channel), await self.run_backup(channel), await self.run_media(channel), await self.run_webhook(channel), await self.run_warn_manual(channel, member), await self.run_permaban(channel, member), await self.run_thread(channel), await self.run_invite(channel), await self.run_tickets(channel, member)]
 
     # =====================================================================
     # Comandi slash /test ...
@@ -909,6 +949,18 @@ class Testing(commands.Cog):
     )
     async def test_backup(self, interaction: discord.Interaction):
         await self._run(interaction, lambda channel: self.run_backup(channel))
+
+    @test.command(
+        name="bot-profile", description="Prova nome e immagine del bot durante la musica e /bot-avatar",
+        extras=doc("Test", "Controlla la scelta a caso del capitano della musica, le sue immagini, che il log "
+                           "membri ignori questi cambi e i controlli sul file di /bot-avatar. Cambia davvero il "
+                           "nome del bot e lo rimette subito.",
+                   notes=["L'immagine del bot non viene cambiata (Discord limita i cambi): viene solo mostrata.",
+                          "Se il bot è in un vocale il cambio di nome reale viene saltato."],
+                   examples=["/test bot-profile"]),
+    )
+    async def test_bot_profile(self, interaction: discord.Interaction):
+        await self._run(interaction, lambda channel: self.run_bot_profile(channel))
 
     @test.command(
         name="voice-audit", description="Prova come il bot scopre chi sposta o disconnette dai vocali",

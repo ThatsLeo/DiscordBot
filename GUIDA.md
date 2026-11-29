@@ -157,11 +157,13 @@ DiscordBot/
 ├── GUIDA.md            Questo file
 ├── assets/
 │   ├── welcome.gif     GIF del messaggio di benvenuto
-│   └── regole.txt      Testo del regolamento usato da /regole
+│   ├── regole.txt      Testo del regolamento usato da /regole
+│   └── music/          Immagini dei capitani usate dal bot mentre suona
 ├── data/               Creata dal bot, esclusa da git
 │   ├── bot.db          Database SQLite (warn, permaban, ticket)
 │   ├── bot.db.backup-* Backup del database (ultimi 5)
-│   └── media_cache/    Copia temporanea di foto/video dei messaggi (max 6 ore)
+│   ├── media_cache/    Copia temporanea di foto/video dei messaggi (max 6 ore)
+│   └── music_profile/  Nome e immagine del bot di prima, mentre ha quelli di un capitano
 ├── cogs/               Un file per funzione (vedi tabella sotto)
 └── utils/              Codice in comune tra più moduli
 ```
@@ -173,7 +175,8 @@ Il bot carica in automatico ogni file `.py` in `cogs/`. Per disattivare un modul
 | File | Cosa contiene |
 |---|---|
 | `general.py` | `/ping`, `/saluta` e i comandi di esempio con prefisso `!ciao`, `!somma` |
-| `music.py` | `/play` e i comandi di controllo: suggerimenti da YouTube, vocale, coda, permessi (`check_control`), uscita automatica |
+| `music.py` | `/play` e i comandi di controllo: suggerimenti da YouTube, vocale, coda, permessi (`check_control`), uscita automatica, nome del bot durante la musica |
+| `bot_profile.py` | `/bot-avatar`: immagine del bot solo in questo server |
 | `help.py` | `/help` |
 | `welcome.py` | Messaggio di benvenuto |
 | `rules.py` | `/regole` |
@@ -206,6 +209,7 @@ Il bot carica in automatico ogni file `.py` in `cogs/`. Per disattivare un modul
 | `help_docs.py` | Formato della guida dei comandi (`doc()`) ed elenco delle funzioni automatiche |
 | `invite_tracker.py` | Scopre con quale invito è entrato un membro |
 | `youtube.py` | Ricerca su YouTube, riconoscimento dei link, audio per Discord (yt-dlp + ffmpeg) |
+| `music_profile.py` | Nome e immagine del bot (un capitano a caso) mentre suona, e ritorno a quelli di prima |
 | `voice_audit.py` | Scopre chi ha spostato o disconnesso un membro da un vocale |
 | `_voice_audit_selftest.py` | Simulazione usata da `/test voice-audit` |
 | `_permissions_selftest.py` | Tabella di chi deve poter usare ogni comando (`POLICY`) e verifica usata da `/test permissions` |
@@ -301,11 +305,14 @@ su Windows va installato; `300x` è la larghezza in pixel):
 | Uscita dal vocale dopo la fine della coda | `cogs/music.py` | `IDLE_SECONDS` | 120 secondi |
 | Uscita se il bot resta da solo nel vocale | `cogs/music.py` | `ALONE_SECONDS` | 30 secondi |
 | Brani massimi in coda | `cogs/music.py` | `MAX_QUEUE` | 50 |
-| Audio scaricato prima di iniziare a suonare | `utils/youtube.py` | `START_BUFFER_SECONDS` | 5 secondi |
+| Audio scaricato prima di iniziare a suonare | `utils/youtube.py` | `START_BUFFER_SECONDS` | 2 secondi |
+| Pausa nella scrittura dopo cui si prepara il primo risultato di `/play` | `cogs/music.py` | `EARLY_EXTRACT_PAUSE` | 0,3 secondi |
 | Qualità dell'audio mandato a Discord | `utils/youtube.py` | `BITRATE_KBPS` | 128 kbit/s |
 | Massimo audio non ancora suonato in memoria | `utils/youtube.py` | `MAX_AHEAD_MB` | 64 MB |
 | Quando iniziare a scaricare il brano successivo | `cogs/music.py` | `PREFETCH_SECONDS` | 30 secondi prima della fine |
 | Brani mostrati da `/queue` | `cogs/music.py` | `QUEUE_SHOWN` | 10 |
+| Nome e immagine del bot mentre suona (uno a caso) | `utils/music_profile.py` | `MUSIC_PROFILES` | Kenpachi Zaraki, Tōshirō Hitsugaya, Shunsui Kyōraku, Byakuya Kuchiki (immagini in `assets/music/`) |
+| Peso massimo dell'immagine di `/bot-avatar` | `cogs/bot_profile.py` | `MAX_AVATAR_MB` | 8 MB |
 
 ### Log
 | Cosa | File | Costante | Valore |
@@ -356,7 +363,7 @@ solo a chi ha il permesso necessario.
 | `/kick` | Espelli membri |
 | `/ban`, `/unpermaban` | Banna membri |
 | `/assegna` | Gestisci ruoli (i ruoli con permessi da amministratore li assegna solo un amministratore) |
-| `/regole`, `/ticket-panel`, `/test …` | Amministratore |
+| `/regole`, `/ticket-panel`, `/bot-avatar`, `/test …` | Amministratore |
 
 Ogni comando ha due livelli di protezione: chi lo **vede** nel menu (`default_permissions`) e chi lo può
 **eseguire davvero** (`checks.has_permissions`, controllato dal bot a ogni uso). Il secondo è quello che conta:
@@ -438,6 +445,11 @@ Differenza dal ban: chi è in permaban può ancora scrivere in privato agli altr
    Se invii il testo senza scegliere, suona il primo risultato.
 4. Se sta già suonando, il brano va in coda. Se il bot è in un altro vocale, devi entrare lì.
 5. Esce da solo 2 minuti dopo la fine della coda, o 30 secondi dopo essere rimasto da solo.
+6. Mentre è in vocale, nel server prende nome e immagine di un capitano scelto a caso (`MUSIC_PROFILES` in
+   `utils/music_profile.py`, che abbina ogni nome al file della sua immagine in `assets/music/`; se un'immagine manca
+   cambia solo il nome). Quando esce torna al nome e all'immagine di prima, anche dopo un riavvio. Cambiano
+   solo nome e immagine nel server (serve il permesso *Cambia nickname*), non quelli veri del bot, e il log
+   membri non registra questi cambi.
 
 | Comando | Cosa fa |
 |---|---|
@@ -460,6 +472,8 @@ riproduzione: gli altri trovano la coda già attiva e si aggiungono. Codice: `en
 `cogs/music.py`; `/test music` lo prova con 3 `/play` lanciati nello stesso istante.
 
 Come funziona l'audio (`utils/youtube.py`):
+0. Mentre si scrive in `/play`, i suggerimenti arrivano dalla ricerca di YouTube (`search()`); quando si smette
+   di scrivere, il bot prepara già il primo risultato (`extract_early()`), così se viene scelto parte subito.
 1. yt-dlp trova il video e ne scarica l'audio in un **buffer in memoria** (`AudioBuffer`); un thread continua a
    riempirlo mentre il brano suona.
 2. Il brano parte quando nel buffer ci sono almeno `START_BUFFER_SECONDS` di audio; ffmpeg legge dal buffer
@@ -475,6 +489,13 @@ musica scatta, il problema è nella rete; se segnala l'orologio del PC in correz
 
 Se YouTube cambia qualcosa e `/play` smette di funzionare, di solito basta aggiornare yt-dlp:
 `python -m pip install -U "yt-dlp[default]"` (con l'ambiente virtuale attivo), poi riavviare il bot.
+
+### Immagine del bot (`cogs/bot_profile.py`)
+`/bot-avatar immagine:<file>` cambia l'immagine del bot **solo in questo server** (PNG, JPG, GIF o WEBP, massimo
+8 MB); `/bot-avatar ripristina:True` rimette quella normale; senza opzioni mostra quella attuale. Il nome e
+l'immagine veri del bot (Developer Portal) non cambiano. Se il bot sta suonando (ha l'immagine di un capitano),
+la nuova immagine viene messa quando esce dal vocale. Discord limita i cambi d'immagine: se se ne fanno molti di
+seguito può volerci qualche minuto.
 
 ### Ticket (`cogs/tickets.py`)
 1. A ogni avvio il bot controlla che in `TICKET_PANEL_CHANNEL_ID` ci sia il pannello **🌸 Sportello TICKET** con il
